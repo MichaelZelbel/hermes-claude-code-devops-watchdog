@@ -34,8 +34,22 @@ check "parses and has allow, ask and deny lists" \
 check "no empty Read() or other empty-parentheses rule" \
   '[r for _, r in allrules if re.fullmatch(r"\w+\(\s*\)", r)]'
 
-check "bare Read is allowed (logs must be readable)" \
-  '[] if "Read" in rules["allow"] else ["Read missing from allow"]'
+check "reads are limited by the block, not by a Read allow: blockReadsOutsideWorkingDirectories is true" \
+  '[] if rules.get("blockReadsOutsideWorkingDirectories") is True else ["blockReadsOutsideWorkingDirectories is not true"]'
+
+check "no broad Read allow (bare Read, Read(**), Read(//**), Read(~/**) approve reads anywhere; the templates need no Read allow at all)" \
+  '[r for r in rules["allow"] if r == "Read" or r.startswith("Read(")]'
+
+check "additionalDirectories lists only log folders, never a whole home, data or system folder" \
+  '[w for w in ["~/.hermes","/opt/data","~","~/","/","//","/home","/root","/opt","/proc","/etc","/var"] if w in rules.get("additionalDirectories", [])] + ([] if rules.get("additionalDirectories") else ["additionalDirectories missing"]) + [x for x in rules.get("additionalDirectories", []) if not x.rstrip("/").endswith("logs")]'
+
+# shellcheck disable=SC2016  # the python expression is meant literal
+check "the comment names the minimum Claude Code version and where additionalDirectories must live" \
+  '[] if "v2.1.257" in d["$comment"] and "USER settings" in d["$comment"] and "--add-dir" in d["$comment"] else ["comment missing version or additionalDirectories placement"]'
+
+# shellcheck disable=SC2016  # the python expression is meant literal
+check "the comment does not claim that Read denies skip cat" \
+  '["wrong claim in comment"] if "not a Bash command such as cat" in d["$comment"] else []'
 
 check "no Read/Edit rule starts with a single slash (that anchors at the settings file, not the filesystem root)" \
   '[r for _, r in allrules if re.match(r"(Read|Edit)\(/(?!/)", r)]'
@@ -43,8 +57,8 @@ check "no Read/Edit rule starts with a single slash (that anchors at the setting
 check "no Bash rule ends in a space or = before the closing parenthesis (it would match one exact command)" \
   '[r for _, r in allrules if re.match(r"Bash\(.*[ =]\)$", r)]'
 
-check "the Hermes secrets are denied in every layout" \
-  '[w for w in ["Read(//opt/data/.env)","Read(//opt/data/auth.json)","Read(//home/*/.hermes/.env)","Read(//home/*/.hermes/**/.env)","Read(//home/*/.hermes/auth.json)","Read(//home/*/.hermes/**/auth.json)","Read(~/.hermes/.env)","Read(~/.hermes/**/.env)","Read(~/.hermes/auth.json)","Read(~/.hermes/**/auth.json)","Read(//**/.env)","Read(//**/config.yaml)","Read(~/.ssh/**)","Read(~/.claude/.credentials.json)","Read(//home/*/.hermes/sessions/**)"] if w not in rules["deny"]]'
+check "the Hermes secrets and private data are denied in every layout (Docker /opt/data, any user's ~/.hermes, this user's ~/.hermes)" \
+  '[root + "/" + f for root in ("//opt/data", "//home/*/.hermes", "~/.hermes") for f in (".env","auth.json","config.yaml","vault.key","creds.json","mcp.json","webhook_subscriptions.json","state.db",".op.env","google_oauth_pending.json") if "Read(%s/%s)" % (root, f) not in rules["deny"] or "Read(%s/**/%s)" % (root, f) not in rules["deny"]] + [root + "/" + g for root in ("//opt/data", "//home/*/.hermes", "~/.hermes") for g in ("*.db","*.sqlite*","sessions/**","auth/**","auth.json.*","browser-profile/**","webapp/**","pairing/**","whatsapp/**","matrix/**","backend_migration/**") if "Read(%s/%s)" % (root, g) not in rules["deny"]] + [w for w in ["Read(//**/.env)","Read(//**/config.yaml)","Read(~/.ssh/**)","Read(//home/*/.ssh/**)","Read(~/.claude/.credentials.json)","Read(//proc/**)","Bash(printenv*)"] if w not in rules["deny"]]'
 
 check "the token, secret and credential patterns are anchored (an unanchored ** pattern matches only under the settings folder)" \
   '[r for r in rules["deny"] if re.match(r"Read\(\*\*", r)]'

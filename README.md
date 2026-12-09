@@ -168,6 +168,7 @@ For most users, local cron + Telegram is simpler, safer, and more reliable.
 - `prompts/update-maintenance.md` — update prompt.
 - `templates/claude-settings.conservative.example.json` — stricter permission template.
 - `templates/claude-settings.autonomous-devops.example.json` — more autonomous template after the operator explicitly approves it.
+- Both permission templates limit file reads to this kit folder and the log folders, and deny the Hermes secrets and databases as a second wall. They need Claude Code v2.1.257 or later; see `docs/permissions.md` for where to install them.
 - `templates/desktop-scheduled-task-skill.example.md` — optional Claude Code Desktop scheduled task SKILL.md wrapper.
 - `templates/stale-check.sh` — restarts a gateway that runs older code or settings than are on disk.
 - `templates/quick-check.sh`: restarts a gateway that is down or has lost its connection. The connection probes apply to Telegram long polling only; see `docs/local-cron-telegram.md`.
