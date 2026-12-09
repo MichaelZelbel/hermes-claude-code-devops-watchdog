@@ -1,0 +1,3 @@
+# The scripts run on Linux; a Windows checkout with autocrlf must not hand them out with CRLF,
+# which bash cannot run and which would change the hashes hermes-self-devops-watchdog pins.
+*.sh text eol=lf
