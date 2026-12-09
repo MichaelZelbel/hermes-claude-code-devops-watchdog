@@ -44,7 +44,10 @@ check "no Bash rule ends in a space or = before the closing parenthesis (it woul
   '[r for _, r in allrules if re.match(r"Bash\(.*[ =]\)$", r)]'
 
 check "the Hermes secrets are denied in every layout" \
-  '[w for w in ["Read(//opt/data/.env)","Read(//opt/data/auth.json)","Read(//home/*/.hermes/.env)","Read(//home/*/.hermes/**/.env)","Read(//home/*/.hermes/auth.json)","Read(//home/*/.hermes/**/auth.json)","Read(~/.hermes/.env)","Read(~/.hermes/**/.env)","Read(~/.hermes/auth.json)","Read(~/.hermes/**/auth.json)","Read(//**/.env)"] if w not in rules["deny"]]'
+  '[w for w in ["Read(//opt/data/.env)","Read(//opt/data/auth.json)","Read(//home/*/.hermes/.env)","Read(//home/*/.hermes/**/.env)","Read(//home/*/.hermes/auth.json)","Read(//home/*/.hermes/**/auth.json)","Read(~/.hermes/.env)","Read(~/.hermes/**/.env)","Read(~/.hermes/auth.json)","Read(~/.hermes/**/auth.json)","Read(//**/.env)","Read(//**/config.yaml)","Read(~/.ssh/**)","Read(~/.claude/.credentials.json)","Read(//home/*/.hermes/sessions/**)"] if w not in rules["deny"]]'
+
+check "the token, secret and credential patterns are anchored (an unanchored ** pattern matches only under the settings folder)" \
+  '[r for r in rules["deny"] if re.match(r"Read\(\*\*", r)]'
 
 check "no secret path is allowed" \
   '[r for r in rules["allow"] if re.search(r"\.env|auth\.json|config\.yaml", r)]'

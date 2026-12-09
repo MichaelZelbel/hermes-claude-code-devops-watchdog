@@ -54,7 +54,8 @@
 #   resume:  sudo rm /var/lib/hermes-watchdog/paused
 # When this script runs as root it honours only a pause file owned by root, so
 # the Hermes user (the agent) cannot switch off its own watchdog. A pause file
-# that is a symlink is never honoured.
+# that is a symlink, has more than one hard link, or (as root) sits in a directory
+# others can write to is never honoured.
 # ==============================================================================
 
 set -uo pipefail
@@ -88,14 +89,24 @@ pause_active() {
   if [ -L "$PAUSE_FILE" ] || [ ! -f "$PAUSE_FILE" ]; then
     log "pause file $PAUSE_FILE is not a regular file; ignored"; return 1
   fi
-  local owner mtime age
+  local owner links mtime age dir
+  # One stat call, so owner, link count and mtime describe the same file. A hard
+  # link to a root-owned file passes the owner test and could be kept young by
+  # whoever writes to the linked file, so a pause file must have exactly one link.
+  read -r owner links mtime < <(stat -c '%u %h %Y' "$PAUSE_FILE" 2>/dev/null) || return 1
+  if [ "$links" != 1 ]; then
+    log "pause file $PAUSE_FILE has $links hard links; ignored"; return 1
+  fi
   if [ "$(id -u)" = 0 ]; then
-    owner="$(stat -c %u "$PAUSE_FILE" 2>/dev/null)"
     if [ "$owner" != 0 ]; then
       log "pause file $PAUSE_FILE is not owned by root; ignored"; return 1
     fi
+    # A directory the Hermes user can write to lets it replace or link the file.
+    dir="$(dirname "$PAUSE_FILE")"
+    if [ "$(stat -c %u "$dir" 2>/dev/null)" != 0 ] || [ -n "$(find "$dir" -maxdepth 0 -perm /022 2>/dev/null)" ]; then
+      log "pause directory $dir is not root-owned and closed to group and others; pause file ignored"; return 1
+    fi
   fi
-  mtime="$(stat -c %Y "$PAUSE_FILE" 2>/dev/null)" || return 1
   age=$(( $(date +%s) - mtime ))
   if [ "$age" -lt 0 ]; then
     log "pause file $PAUSE_FILE is dated in the future; ignored"; return 1
@@ -275,6 +286,7 @@ env_value() { # env_value <file> <NAME>
   case "$v" in
     \"*) v="${v#\"}"; v="${v%%\"*}" ;;
     \'*) v="${v#\'}"; v="${v%%\'*}" ;;
+    \#*) v="" ;;   # `NAME=   # comment` is an empty value
     *) v="${v%%[[:space:]]#*}"; v="${v%"${v##*[![:space:]]}"}" ;;
   esac
   printf '%s' "$v"

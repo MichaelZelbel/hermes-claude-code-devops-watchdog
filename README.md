@@ -123,7 +123,7 @@ sudo touch /var/lib/hermes-watchdog/paused   # pause (touch again to extend)
 sudo rm /var/lib/hermes-watchdog/paused      # resume
 ```
 
-While the file exists each script logs one line and exits 0 without doing anything. Set `PAUSE_FILE` to use another path. A pause older than `PAUSE_MAX_SECONDS` (default 86400, one day) is logged and ignored, so a forgotten pause cannot switch the watchdog off for good. When the scripts run as root they honour only a pause file owned by root, so the Hermes user, and with it the agent, cannot pause its own watchdog.
+While the file exists each script logs one line and exits 0 without doing anything. Set `PAUSE_FILE` to use another path. A pause older than `PAUSE_MAX_SECONDS` (default 86400, one day) is logged and ignored, so a forgotten pause cannot switch the watchdog off for good. When the scripts run as root (a system unit or root's cron) they honour only a pause file owned by root, in a directory only root can write to, so the Hermes user, and with it the agent, cannot pause its own watchdog. If you run the scripts as the Hermes user itself (`SYSTEMCTL_USER=1`), any pause file counts, and the agent could write one; the one-day limit is then the only guard.
 
 ## Recommended scheduling model
 

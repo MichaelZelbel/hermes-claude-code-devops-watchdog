@@ -2,6 +2,11 @@
 # quick-check.sh driven through the cases that matter, with a stub systemctl,
 # ss and pgrep. No network, no real Hermes, no real systemd. Needs Linux (GNU
 # date, stat). On Windows run it under WSL.
+# The pause-file ownership cases need root. On a CI runner (no root, passwordless
+# sudo) run this whole file again as root rather than skip them.
+if [ "$(id -u)" != 0 ] && [ -z "${RERUN_AS_ROOT:-}" ] && command -v sudo >/dev/null 2>&1 && sudo -n true >/dev/null 2>&1; then
+  exec sudo -n env RERUN_AS_ROOT=1 bash "$0"
+fi
 set -u
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
 SCRIPT="$HERE/templates/quick-check.sh"
@@ -114,6 +119,22 @@ new_world; envfile 'TELEGRAM_BOT_TOKEN=123:abc' 'TELEGRAM_WEBHOOK_URL='
 rc=$(run)
 [ "$rc" = 10 ] && ok "9 an empty TELEGRAM_WEBHOOK_URL leaves polling mode on" || bad "9 empty webhook url" "rc=$rc"
 
+new_world; envfile 'TELEGRAM_BOT_TOKEN=123:abc' 'TELEGRAM_WEBHOOK_URL=   # not set yet'
+rc=$(run)
+[ "$rc" = 10 ] && ok "9b a webhook URL that is only a comment is empty" || bad "9b comment-only value" "rc=$rc"
+
+new_world; envfile 'TELEGRAM_BOT_TOKEN=123:abc' "TELEGRAM_WEBHOOK_URL=''"
+rc=$(run)
+[ "$rc" = 10 ] && ok "9c a webhook URL of two single quotes is empty" || bad "9c quoted empty webhook" "rc=$rc"
+
+new_world; envfile 'TELEGRAM_BOT_TOKEN=123:abc' 'TELEGRAM_BOT_TOKEN='
+rc=$(run)
+[ "$rc" = 0 ] && [ -z "$(calls)" ] && ok "9d the last assignment wins: a later empty token switches Telegram off" || bad "9d last wins" "rc=$rc"
+
+new_world; envfile 'TELEGRAM_BOT_TOKEN=' 'TELEGRAM_BOT_TOKEN=123:abc'
+rc=$(run)
+[ "$rc" = 10 ] && ok "9e the last assignment wins: a later token switches Telegram on" || bad "9e last wins" "rc=$rc"
+
 new_world; envfile 'TELEGRAM_BOT_TOKEN=123:abc'; rm -f "$STUB_DIR/active"
 rc=$(run)
 [ "$rc" = 10 ] && [ "$(calls)" = restart ] && ok "10 an inactive unit is restarted whatever the platform" || bad "10 inactive unit" "rc=$rc calls=$(calls)"
@@ -135,11 +156,18 @@ new_world; rm -f "$STUB_DIR/active"; touch -d "@$((NOW-90000))" "$W/paused"
 rc=$(run PAUSE_MAX_SECONDS=200000)
 [ "$rc" = 0 ] && [ -z "$(calls)" ] && ok "13b PAUSE_MAX_SECONDS is configurable" || bad "13b max seconds" "rc=$rc calls=$(calls)"
 
-new_world; rm -f "$STUB_DIR/active"; ln -s "$W/home" "$W/paused"
+new_world; rm -f "$STUB_DIR/active"; : > "$W/real"; ln -s "$W/real" "$W/paused"
 rc=$(run)
-[ "$rc" = 10 ] && ok "13c a pause file that is not a regular file is ignored" || bad "13c symlink pause" "rc=$rc"
+[ "$rc" = 10 ] && ok "13c a pause file that is a symlink, even to a regular file, is ignored" || bad "13c symlink pause" "rc=$rc"
+
+new_world; rm -f "$STUB_DIR/active"; touch "$W/real"; ln "$W/real" "$W/paused"
+rc=$(run)
+[ "$rc" = 10 ] && logged "hard links" && ok "13d a pause file with a second hard link is ignored" || bad "13d hard-linked pause honoured" "rc=$rc"
 
 if [ "$(id -u)" = 0 ]; then
+  new_world; rm -f "$STUB_DIR/active"; touch "$W/paused"; chmod 777 "$W"
+  rc=$(run)
+  [ "$rc" = 10 ] && logged "pause directory" && ok "14c as root, a pause file in a directory others can write is ignored" || bad "14c writable directory" "rc=$rc"
   new_world; rm -f "$STUB_DIR/active"; touch "$W/paused"; chown 12345 "$W/paused"
   rc=$(run)
   [ "$rc" = 10 ] && logged "not owned by root" && ok "14 as root, a pause file the Hermes user owns is ignored" || bad "14 non-root pause honoured by root" "rc=$rc"

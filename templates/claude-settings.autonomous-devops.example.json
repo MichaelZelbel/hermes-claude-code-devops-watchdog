@@ -1,5 +1,5 @@
 {
-  "$comment": "Example Claude Code permissions for operator-approved autonomous Hermes DevOps. Review carefully before installing. This grants one managed gateway restart and limited log cleanup. PATH ANCHORS MATTER (Claude Code permissions docs, 'How path patterns match'): a single leading slash is NOT the filesystem root, it anchors at the settings file's own location, so Read(/opt/data/.env) protects nothing. Use // for an absolute path (//home/*/.hermes/.env), ~/ for the home of the user Claude runs as, and note that a bare **/ pattern matches only under the current directory. The bare Read in allow lets the operator read logs; the deny rules carve the Hermes secrets (.env, auth.json, config.yaml, in the Docker /opt/data layout, any user's ~/.hermes, and profiles below it) back out, and deny always wins over allow. Read deny rules guard Claude's file tools only, not a Bash command such as cat, so keep Bash on the allow list narrow. A Bash deny list is a speed bump, not a sandbox: a shell has endless ways to read a file or run a program. Run the operator as an unprivileged user that cannot read the secrets at all, and never use bypassPermissions. Bash allow rules here are exact commands on purpose: a wildcard after a flag lets the model append anything. An ask rule beats an allow rule, so the ask list must not cover a command in the allow list.",
+  "$comment": "Example Claude Code permissions for operator-approved autonomous Hermes DevOps. Review carefully before installing. This grants one managed gateway restart and limited log cleanup. PATH ANCHORS MATTER (Claude Code permissions docs, 'How path patterns match'): a single leading slash is NOT the filesystem root, it anchors at the settings file's own location, so Read(/opt/data/.env) protects nothing. Use // for an absolute path (//home/*/.hermes/.env), ~/ for the home of the user Claude runs as, and note that a bare **/ pattern matches only under the current directory. The bare Read in allow lets the operator read logs; the deny rules carve the Hermes secrets (.env, auth.json, config.yaml, in the Docker /opt/data layout, any user's ~/.hermes, and profiles below it) back out, and deny always wins over allow. Read deny rules guard Claude's file tools only, not a Bash command such as cat, so keep Bash on the allow list narrow. A Bash deny list is a speed bump, not a sandbox: a shell has endless ways to read a file or run a program. Run the operator as an unprivileged user that cannot read the secrets at all, and never use bypassPermissions. Bash allow rules here are exact commands on purpose: a wildcard after a flag lets the model append anything. An ask rule beats an allow rule, so the ask list must not cover a command in the allow list. Because plain Read is allowed, anything not denied is readable: the deny list also covers ssh keys, Claude Code's own credentials and Hermes session logs, and the *token*, *secret* and *credential* patterns are anchored with // so they apply everywhere, not only under the settings folder. Add more denies for any other private folder on your host.",
   "permissions": {
     "allow": [
       "Bash(hermes status)",
@@ -75,9 +75,18 @@
       "Read(~/.hermes/**/config.yaml)",
       "Read(//**/.env)",
       "Read(//**/auth.json)",
-      "Read(**/*token*)",
-      "Read(**/*secret*)",
-      "Read(**/*credential*)",
+      "Read(//**/config.yaml)",
+      "Read(//**/*token*)",
+      "Read(//**/*secret*)",
+      "Read(//**/*credential*)",
+      "Read(~/.ssh/**)",
+      "Read(//home/*/.ssh/**)",
+      "Read(//root/.ssh/**)",
+      "Read(~/.claude/.credentials.json)",
+      "Read(//home/*/.claude/.credentials.json)",
+      "Read(//opt/data/sessions/**)",
+      "Read(//home/*/.hermes/sessions/**)",
+      "Read(~/.hermes/sessions/**)",
       "Edit(//opt/data/.env)",
       "Edit(//opt/data/**/.env)",
       "Edit(//opt/data/auth.json)",

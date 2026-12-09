@@ -2,6 +2,11 @@
 # stale-check.sh driven through the cases that matter, with a stub systemctl
 # and a stub ps. No network, no real Hermes, no real systemd. Needs Linux
 # (GNU find, date, touch; flock for case 16). On Windows run it under WSL.
+# The pause-file ownership cases need root. On a CI runner (no root, passwordless
+# sudo) run this whole file again as root rather than skip them.
+if [ "$(id -u)" != 0 ] && [ -z "${RERUN_AS_ROOT:-}" ] && command -v sudo >/dev/null 2>&1 && sudo -n true >/dev/null 2>&1; then
+  exec sudo -n env RERUN_AS_ROOT=1 bash "$0"
+fi
 set -u
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
 SCRIPT="$HERE/templates/stale-check.sh"
@@ -247,11 +252,18 @@ new_world; running hermes-gateway.service 3600; touch -d "@$((NOW-90000))" "$W/p
 rc=$(run PAUSE_MAX_SECONDS=200000)
 [ "$rc" = 0 ] && [ -z "$(calls)" ] && ok "31b PAUSE_MAX_SECONDS is configurable" || bad "31b max seconds" "rc=$rc calls=$(calls)"
 
-new_world; running hermes-gateway.service 3600; ln -s "$W/src" "$W/paused"
+new_world; running hermes-gateway.service 3600; : > "$W/real"; ln -s "$W/real" "$W/paused"
 rc=$(run)
-[ "$rc" = 10 ] && ok "31c a pause file that is not a regular file is ignored" || bad "31c symlink pause honoured" "rc=$rc"
+[ "$rc" = 10 ] && ok "31c a pause file that is a symlink, even to a regular file, is ignored" || bad "31c symlink pause honoured" "rc=$rc"
+
+new_world; running hermes-gateway.service 3600; touch "$W/real"; ln "$W/real" "$W/paused"
+rc=$(run)
+[ "$rc" = 10 ] && ok "31d a pause file with a second hard link is ignored" || bad "31d hard-linked pause honoured" "rc=$rc"
 
 if [ "$(id -u)" = 0 ]; then
+  new_world; running hermes-gateway.service 3600; touch "$W/paused"; chmod 777 "$W"
+  rc=$(run)
+  [ "$rc" = 10 ] && ok "32c as root, a pause file in a directory others can write is ignored" || bad "32c writable directory" "rc=$rc"
   new_world; running hermes-gateway.service 3600; touch "$W/paused"; chown 12345 "$W/paused"
   rc=$(run)
   [ "$rc" = 10 ] && grep -q "not owned by root" "$W/log/stale.log" && ok "32 as root, a pause file the Hermes user owns is ignored" || bad "32 non-root pause honoured by root" "rc=$rc calls=$(calls)"
