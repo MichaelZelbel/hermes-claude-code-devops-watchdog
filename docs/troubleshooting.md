@@ -79,6 +79,18 @@ Root cause: the watchdog is using `agent.log` mtime / file age as a liveness sig
 
 Fix: replace the offending `quick-check.sh` with the reference implementation at `templates/quick-check.sh` in this repository, or remove the mtime block from your local script and rely on the activity-independent signals documented in `docs/local-cron-telegram.md` (`systemctl is-active`, `hermes gateway status` exit code, PID-bound `:443` connection check, "Connected to Telegram" log presence after the last service start). Apply a ~120 s warm-up grace period and re-check transient probe failures once before restarting.
 
+## Watchdog restarts a healthy Discord or webhook-mode gateway every 5 minutes
+
+Symptom: `quick.log` shows `DEGRADED (independent probes failed twice; restarting ...)` every tick on a gateway that answers messages. The gateway has no Telegram bot, or Telegram runs in webhook mode.
+
+Root cause: an older `quick-check.sh` expected an outbound `:443` connection and a "Connected to Telegram" log line from every gateway with a platform token. Only Telegram long polling provides both.
+
+Fix: use the current `templates/quick-check.sh`. It runs those two probes only when `TELEGRAM_BOT_TOKEN` is set and `TELEGRAM_WEBHOOK_URL` is not, and otherwise logs `probes B and C skipped` and trusts the unit state.
+
+## Watchdog restarts a gateway I stopped on purpose
+
+Pause the watchdog first: `sudo touch /var/lib/hermes-watchdog/paused`. Both scripts then log one line and do nothing. Remove the file when you are done: `sudo rm /var/lib/hermes-watchdog/paused`. A pause expires after 24 hours (`PAUSE_MAX_SECONDS`), so a forgotten one cannot switch the watchdog off for good.
+
 ## Gateway restarts end in SIGKILL (status=9/KILL)
 
 Symptom: `journalctl -u hermes-gateway` shows lines like:

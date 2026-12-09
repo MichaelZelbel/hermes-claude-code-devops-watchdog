@@ -9,7 +9,7 @@ for t in "$HERE"/test-*.sh; do
 done
 if command -v shellcheck >/dev/null 2>&1; then
   echo "== shellcheck"
-  shellcheck "$HERE"/../templates/stale-check.sh "$HERE"/*.sh && echo "  ok   shellcheck clean" || rc=1
+  shellcheck "$HERE"/../templates/stale-check.sh "$HERE"/../templates/quick-check.sh "$HERE"/*.sh && echo "  ok   shellcheck clean" || rc=1
 else
   echo "  skip shellcheck not installed"
 fi

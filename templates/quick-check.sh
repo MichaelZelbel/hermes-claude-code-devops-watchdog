@@ -27,12 +27,34 @@
 #   PROBE_TIMEOUT   bound on `hermes gateway status` (default: 15)
 #   LOG_FILE        watchdog log (default: /var/log/hermes-watchdog/quick.log)
 #   PLATFORM_ENV    the Hermes .env that holds messaging tokens
-#                   (default: $HERMES_HOME/.env). Probes B and C assume a
-#                   messaging platform is configured; a gateway with none
-#                   holds no :443 connection and logs no handshake, and would
-#                   be restarted every tick. When no platform token is found
-#                   there, B and C are skipped and the unit state plus probe A
-#                   decide (measured 2026-09-02 on a Telegram-less gateway).
+#                   (default: $HERMES_HOME/.env). Probes B and C describe ONE
+#                   kind of gateway: Telegram in long-polling mode. Only that
+#                   gateway holds an outbound :443 connection while idle and
+#                   logs "Connected to Telegram". A gateway with no platform,
+#                   a Discord, Slack, WhatsApp or Signal gateway, or Telegram
+#                   in webhook mode would fail B and C on every tick and be
+#                   restarted every 5 minutes. So B and C run only when
+#                   TELEGRAM_BOT_TOKEN is set (non-empty) in PLATFORM_ENV and
+#                   TELEGRAM_WEBHOOK_URL is not. Otherwise they are skipped,
+#                   one line says why, and the unit state plus probe A decide
+#                   (no platform measured 2026-09-02; the Discord and webhook
+#                   cases found 2026-12-09 from the Hermes source: only the
+#                   Telegram adapter logs "Connected to Telegram", and webhook
+#                   mode is chosen by TELEGRAM_WEBHOOK_URL).
+#   PAUSE_FILE      while this file exists the script logs one line and exits 0
+#                   without checking or restarting anything (default:
+#                   /var/lib/hermes-watchdog/paused, shared with stale-check.sh).
+#   PAUSE_MAX_SECONDS  a pause file older than this is logged and ignored, so a
+#                   forgotten pause cannot switch the watchdog off for good
+#                   (default: 86400).
+#
+# Pausing for maintenance (added 2026-12-09; without it a gateway stopped on
+# purpose was restarted within 5 minutes):
+#   pause:   sudo touch /var/lib/hermes-watchdog/paused     (touch again to extend)
+#   resume:  sudo rm /var/lib/hermes-watchdog/paused
+# When this script runs as root it honours only a pause file owned by root, so
+# the Hermes user (the agent) cannot switch off its own watchdog. A pause file
+# that is a symlink is never honoured.
 # ==============================================================================
 
 set -uo pipefail
@@ -48,11 +70,43 @@ RECHECK_SLEEP="${RECHECK_SLEEP:-10}"
 PROBE_TIMEOUT="${PROBE_TIMEOUT:-15}"
 LOG_FILE="${LOG_FILE:-/var/log/hermes-watchdog/quick.log}"
 STATE_DIR="${STATE_DIR:-/var/lib/hermes-watchdog}"
+PAUSE_FILE="${PAUSE_FILE:-/var/lib/hermes-watchdog/paused}"
+PAUSE_MAX_SECONDS="${PAUSE_MAX_SECONDS:-86400}"
+# A malformed number must not read as "expired" or "never": fall back to the default.
+case "$PAUSE_MAX_SECONDS" in ''|*[!0-9]*) PAUSE_MAX_SECONDS=86400 ;; esac
 
 mkdir -p "$(dirname "$LOG_FILE")" "$STATE_DIR" 2>/dev/null || true
 
 ts()  { date -u +%Y-%m-%dT%H:%M:%SZ; }
 log() { printf '%s | %s\n' "$(ts)" "$*" >> "$LOG_FILE"; }
+
+# True while a valid pause file is present. Honoured only while younger than
+# PAUSE_MAX_SECONDS, and, when running as root, only if root owns it (the agent
+# runs as the Hermes user and must not be able to switch off its own floor).
+pause_active() {
+  [ -e "$PAUSE_FILE" ] || return 1
+  if [ -L "$PAUSE_FILE" ] || [ ! -f "$PAUSE_FILE" ]; then
+    log "pause file $PAUSE_FILE is not a regular file; ignored"; return 1
+  fi
+  local owner mtime age
+  if [ "$(id -u)" = 0 ]; then
+    owner="$(stat -c %u "$PAUSE_FILE" 2>/dev/null)"
+    if [ "$owner" != 0 ]; then
+      log "pause file $PAUSE_FILE is not owned by root; ignored"; return 1
+    fi
+  fi
+  mtime="$(stat -c %Y "$PAUSE_FILE" 2>/dev/null)" || return 1
+  age=$(( $(date +%s) - mtime ))
+  if [ "$age" -lt 0 ]; then
+    log "pause file $PAUSE_FILE is dated in the future; ignored"; return 1
+  fi
+  if [ "$age" -ge "$PAUSE_MAX_SECONDS" ]; then
+    log "pause file $PAUSE_FILE is ${age}s old, older than ${PAUSE_MAX_SECONDS}s; ignored"; return 1
+  fi
+  log "PAUSED ($PAUSE_FILE, ${age}s old, expires after ${PAUSE_MAX_SECONDS}s); nothing checked"
+  return 0
+}
+if pause_active; then exit 0; fi
 
 # Build the systemctl prefix once so every call uses the same scope.
 SYSTEMCTL=(systemctl)
@@ -210,20 +264,48 @@ probe_c_log() {
   [ "$match_epoch" -ge "$active_epoch" ]
 }
 
-# Is any messaging platform configured? Hermes writes platform tokens into its
-# .env (TELEGRAM_BOT_TOKEN, DISCORD_BOT_TOKEN, ...). With none, the gateway is
-# a clock and an API and legitimately holds no outbound :443 connection.
+# Value of NAME in a dotenv file, as Hermes reads it: the last assignment wins,
+# an `export ` prefix is allowed, and a quoted value loses its quotes. An unset
+# or empty value prints nothing.
 PLATFORM_ENV="${PLATFORM_ENV:-${HERMES_HOME}/.env}"
-platform_configured() {
-  [ -r "$PLATFORM_ENV" ] || return 1
-  grep -qE '^(TELEGRAM|DISCORD|SLACK|WHATSAPP|SIGNAL|MATRIX|WEIXIN|WECHAT|FEISHU|MATTERMOST)[A-Z0-9_]*(TOKEN|KEY|SECRET|PHONE|NUMBER|ID)=.+' "$PLATFORM_ENV"
+env_value() { # env_value <file> <NAME>
+  [ -r "$1" ] || return 0
+  local v
+  v="$(sed -nE "s/^[[:space:]]*(export[[:space:]]+)?$2[[:space:]]*=[[:space:]]*//p" "$1" 2>/dev/null | tail -n 1 | tr -d '\r')"
+  case "$v" in
+    \"*) v="${v#\"}"; v="${v%%\"*}" ;;
+    \'*) v="${v#\'}"; v="${v%%\'*}" ;;
+    *) v="${v%%[[:space:]]#*}"; v="${v%"${v##*[![:space:]]}"}" ;;
+  esac
+  printf '%s' "$v"
+}
+
+# Probes B and C only fit Telegram in long-polling mode (see the header). Prints
+# the reason to skip them and returns 1, or returns 0 when they apply.
+# Not covered: a Telegram token set only in config.yaml or the unit's own
+# Environment=; those gateways are then treated as "not Telegram" (skip B, C),
+# which errs toward not restarting.
+telegram_polling_configured() {
+  if [ ! -r "$PLATFORM_ENV" ]; then
+    TG_SKIP_REASON="no readable $PLATFORM_ENV"; return 1
+  fi
+  if [ -z "$(env_value "$PLATFORM_ENV" TELEGRAM_BOT_TOKEN)" ]; then
+    TG_SKIP_REASON="no Telegram bot token in $PLATFORM_ENV (no platform, or a platform that holds no :443 connection while idle)"
+    return 1
+  fi
+  if [ -n "$(env_value "$PLATFORM_ENV" TELEGRAM_WEBHOOK_URL)" ]; then
+    TG_SKIP_REASON="Telegram is in webhook mode (TELEGRAM_WEBHOOK_URL is set); it holds no outbound :443 connection while idle"
+    return 1
+  fi
+  return 0
 }
 
 run_independent_probes() {
   # Both B and C must pass for the independent signal to read healthy. They
-  # only mean something when a platform is configured; otherwise skip them.
-  if ! platform_configured; then
-    log "no messaging platform configured in $PLATFORM_ENV; probes B and C skipped"
+  # only mean something for Telegram long polling; otherwise skip them.
+  local TG_SKIP_REASON=""
+  if ! telegram_polling_configured; then
+    log "probes B and C skipped: $TG_SKIP_REASON"
     return 0
   fi
   probe_b_connection && probe_c_log

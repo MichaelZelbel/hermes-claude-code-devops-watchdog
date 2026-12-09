@@ -66,7 +66,7 @@ EOF
 running() { touch "$STUB_DIR/$1.active"; echo $((NOW-$2)) > "$STUB_DIR/$1.start"; }
 run() { # run [VAR=value ...]  prints the exit code
   env PATH="$W/bin:$PATH" HERMES_SRC="$W/src" HERMES_HOME="$W/home" HERMES_USER="$(id -un)" \
-      STATE_DIR="$W/state" LOG_FILE="$W/log/stale.log" SETTLE_SECONDS=0 QUIET_RESTART=0 "$@" \
+      STATE_DIR="$W/state" LOG_FILE="$W/log/stale.log" SETTLE_SECONDS=0 QUIET_RESTART=0 PAUSE_FILE="$W/paused" "$@" \
       bash "$SCRIPT" >/dev/null 2>&1; echo $?
 }
 calls() { cat "$STUB_DIR/calls" 2>/dev/null; }
@@ -232,6 +232,34 @@ if [ "$(id -u)" = 0 ]; then
     && ok "28 as root, hermes --version is asked as HERMES_USER" || bad "28 --version not asked as the user" "rc=$rc"
 else
   printf '  skip 24-26, 28 not root: the drop to HERMES_USER cannot be exercised\n'
+fi
+
+# Pause file (2026-12-09)
+new_world; running hermes-gateway.service 3600; touch "$W/paused"
+rc=$(run)
+[ "$rc" = 0 ] && [ -z "$(calls)" ] && grep -q PAUSED "$W/log/stale.log" && ok "30 a fresh pause file makes it log one line and restart nothing" || bad "30 pause ignored" "rc=$rc calls=$(calls)"
+
+new_world; running hermes-gateway.service 3600; touch -d "@$((NOW-90000))" "$W/paused"
+rc=$(run)
+[ "$rc" = 10 ] && [ "$(calls)" = "restart hermes-gateway.service" ] && grep -q "older than" "$W/log/stale.log" && ok "31 a pause older than PAUSE_MAX_SECONDS is logged and ignored" || bad "31 expired pause honoured" "rc=$rc calls=$(calls)"
+
+new_world; running hermes-gateway.service 3600; touch -d "@$((NOW-90000))" "$W/paused"
+rc=$(run PAUSE_MAX_SECONDS=200000)
+[ "$rc" = 0 ] && [ -z "$(calls)" ] && ok "31b PAUSE_MAX_SECONDS is configurable" || bad "31b max seconds" "rc=$rc calls=$(calls)"
+
+new_world; running hermes-gateway.service 3600; ln -s "$W/src" "$W/paused"
+rc=$(run)
+[ "$rc" = 10 ] && ok "31c a pause file that is not a regular file is ignored" || bad "31c symlink pause honoured" "rc=$rc"
+
+if [ "$(id -u)" = 0 ]; then
+  new_world; running hermes-gateway.service 3600; touch "$W/paused"; chown 12345 "$W/paused"
+  rc=$(run)
+  [ "$rc" = 10 ] && grep -q "not owned by root" "$W/log/stale.log" && ok "32 as root, a pause file the Hermes user owns is ignored" || bad "32 non-root pause honoured by root" "rc=$rc calls=$(calls)"
+  new_world; running hermes-gateway.service 3600; touch "$W/paused"
+  rc=$(run)
+  [ "$rc" = 0 ] && [ -z "$(calls)" ] && ok "32b as root, a root-owned pause file is honoured" || bad "32b root pause ignored" "rc=$rc"
+else
+  printf '  skip 32 not root: pause-file ownership cannot be simulated\n'
 fi
 
 rm -rf "$W"

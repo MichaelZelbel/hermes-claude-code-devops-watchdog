@@ -114,6 +114,17 @@ It assumes gateways run as systemd units. It finds the code by asking `hermes --
 
     */5 * * * *  UNITS="hermes-gateway.service" /opt/hermes-watchdog/templates/stale-check.sh
 
+## Pausing the watchdog
+
+Both `templates/quick-check.sh` and `templates/stale-check.sh` restart a gateway they find down or stale. If you stop a gateway on purpose (maintenance, `hermes gateway stop`) or edit `config.yaml` for a while, pause them first:
+
+```bash
+sudo touch /var/lib/hermes-watchdog/paused   # pause (touch again to extend)
+sudo rm /var/lib/hermes-watchdog/paused      # resume
+```
+
+While the file exists each script logs one line and exits 0 without doing anything. Set `PAUSE_FILE` to use another path. A pause older than `PAUSE_MAX_SECONDS` (default 86400, one day) is logged and ignored, so a forgotten pause cannot switch the watchdog off for good. When the scripts run as root they honour only a pause file owned by root, so the Hermes user, and with it the agent, cannot pause its own watchdog.
+
 ## Recommended scheduling model
 
 Use local cron or a systemd timer on the VPS as the default watchdog runner.
@@ -159,6 +170,7 @@ For most users, local cron + Telegram is simpler, safer, and more reliable.
 - `templates/claude-settings.autonomous-devops.example.json` — more autonomous template after the operator explicitly approves it.
 - `templates/desktop-scheduled-task-skill.example.md` — optional Claude Code Desktop scheduled task SKILL.md wrapper.
 - `templates/stale-check.sh` — restarts a gateway that runs older code or settings than are on disk.
+- `templates/quick-check.sh`: restarts a gateway that is down or has lost its connection. The connection probes apply to Telegram long polling only; see `docs/local-cron-telegram.md`.
 
 ## Support this project
 

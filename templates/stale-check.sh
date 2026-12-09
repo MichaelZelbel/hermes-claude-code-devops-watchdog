@@ -46,6 +46,19 @@
 #   STATE_DIR       (default: /var/lib/hermes-watchdog/stale)
 #   LOG_FILE        (default: /var/log/hermes-watchdog/stale.log)
 #   RUNUSER         command root uses to act as HERMES_USER (default: runuser)
+#   PAUSE_FILE      while this file exists main logs one line and does nothing
+#                   (default: /var/lib/hermes-watchdog/paused, shared with
+#                   quick-check.sh)
+#   PAUSE_MAX_SECONDS  a pause file older than this is logged and ignored, so a
+#                   forgotten pause cannot switch the check off for good
+#                   (default: 86400)
+#
+# Pausing (added 2026-12-09; without it a restart landed while someone was still
+# editing config.yaml):
+#   pause:   sudo touch /var/lib/hermes-watchdog/paused     (touch again to extend)
+#   resume:  sudo rm /var/lib/hermes-watchdog/paused
+# Run as root, only a pause file owned by root counts, so the Hermes user (the
+# agent) cannot switch off its own watchdog. A symlink is never honoured.
 #
 # Sourcing this file defines its functions and runs nothing. It sets no shell
 # options in the caller and defines no ts or log; its own logger is sc_log.
@@ -64,16 +77,45 @@ DRY_RUN="${DRY_RUN:-0}"
 STATE_DIR="${STATE_DIR:-/var/lib/hermes-watchdog/stale}"
 LOG_FILE="${LOG_FILE:-/var/log/hermes-watchdog/stale.log}"
 RUNUSER="${RUNUSER:-runuser}"
+PAUSE_FILE="${PAUSE_FILE:-/var/lib/hermes-watchdog/paused}"
+PAUSE_MAX_SECONDS="${PAUSE_MAX_SECONDS:-86400}"
 # A malformed number must not skip the cooldown: "1h" in a test is an error, and
 # an error there reads as "cooldown over", which would restart every tick.
 case "$STALE_COOLDOWN" in ''|*[!0-9]*) STALE_COOLDOWN=3600 ;; esac
 case "$SETTLE_SECONDS" in ''|*[!0-9]*) SETTLE_SECONDS=15 ;; esac
+case "$PAUSE_MAX_SECONDS" in ''|*[!0-9]*) PAUSE_MAX_SECONDS=86400 ;; esac
 
 SYSTEMCTL=(systemctl)
 if [ "$SYSTEMCTL_USER" = "1" ]; then SYSTEMCTL+=(--user); fi
 
 sc_ts()  { date -u +%Y-%m-%dT%H:%M:%SZ; }
 sc_log() { printf '%s | %s\n' "$(sc_ts)" "$*" >> "$LOG_FILE" 2>/dev/null || true; }
+
+# True while a valid pause file is present: younger than PAUSE_MAX_SECONDS and,
+# when running as root, owned by root (the agent must not pause its own floor).
+sc_paused() {
+  [ -e "$PAUSE_FILE" ] || return 1
+  if [ -L "$PAUSE_FILE" ] || [ ! -f "$PAUSE_FILE" ]; then
+    sc_log "pause file $PAUSE_FILE is not a regular file; ignored"; return 1
+  fi
+  local owner mtime age
+  if [ "$(id -u)" = 0 ]; then
+    owner="$(stat -c %u "$PAUSE_FILE" 2>/dev/null)"
+    if [ "$owner" != 0 ]; then
+      sc_log "pause file $PAUSE_FILE is not owned by root; ignored"; return 1
+    fi
+  fi
+  mtime="$(stat -c %Y "$PAUSE_FILE" 2>/dev/null)" || return 1
+  age=$(( $(date +%s) - mtime ))
+  if [ "$age" -lt 0 ]; then
+    sc_log "pause file $PAUSE_FILE is dated in the future; ignored"; return 1
+  fi
+  if [ "$age" -ge "$PAUSE_MAX_SECONDS" ]; then
+    sc_log "pause file $PAUSE_FILE is ${age}s old, older than ${PAUSE_MAX_SECONDS}s; ignored"; return 1
+  fi
+  sc_log "PAUSED ($PAUSE_FILE, ${age}s old, expires after ${PAUSE_MAX_SECONDS}s); nothing checked"
+  return 0
+}
 
 # True when this process may act as HERMES_USER: it is that user, or it is root
 # and can drop to it. Root that cannot drop acts on nothing of the user's.
@@ -222,6 +264,7 @@ main() {
     echo "stale-check: cannot write $LOG_FILE; logging nowhere" >&2
     LOG_FILE=/dev/null
   fi
+  sc_paused && return 0
   # One sweep at a time: a sweep right after an upgrade can outlast the cron
   # interval, and two sweeps would then restart the same gateway twice.
   if ! { exec 9>"$STATE_DIR/.lock"; } 2>/dev/null; then
