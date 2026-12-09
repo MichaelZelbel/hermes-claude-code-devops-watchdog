@@ -49,5 +49,24 @@ check "the Hermes secrets are denied in every layout" \
 check "no secret path is allowed" \
   '[r for r in rules["allow"] if re.search(r"\.env|auth\.json|config\.yaml", r)]'
 
+check "no wildcard in a Bash allow rule (a wildcard after a flag lets anything be appended, and head/cat/grep * read the denied secrets)" \
+  '[r for r in rules["allow"] if r.startswith("Bash(") and "*" in r]'
+
+check "the ask list does not cover a command the allow list names (ask beats allow)" \
+  '[a + " is shadowed by " + k for a in rules["allow"] if a.startswith("Bash(") for k in rules["ask"] if k.startswith("Bash(") and re.fullmatch(re.escape(k[5:-1]).replace(r"\*", ".*"), a[5:-1])]'
+
+check "Bash denies for the usual bypasses (privilege, shell -c, absolute rm, crontab, env, reboot)" \
+  '[w for w in ["Bash(sudo *)","Bash(doas *)","Bash(crontab *)","Bash(env *)","Bash(bash -c *)","Bash(sh -c *)","Bash(/bin/rm *)","Bash(/usr/bin/rm *)","Bash(reboot *)"] if w not in rules["deny"]]'
+
+check "Bash denies for cat, head, tail, grep on .env, auth.json and config.yaml" \
+  '[c + " " + p for c in ("cat","head","tail","grep") for p in (".env","auth.json","config.yaml") if "Bash(%s *%s*)" % (c, p) not in rules["deny"]]'
+
+check "Edit denies cover the Hermes secrets and ~/.claude" \
+  '[w for w in ["Edit(//opt/data/.env)","Edit(//home/*/.hermes/.env)","Edit(~/.hermes/.env)","Edit(~/.hermes/auth.json)","Edit(//home/*/.hermes/auth.json)","Edit(~/.hermes/config.yaml)","Edit(~/.claude/**)","Edit(//**/.env)"] if w not in rules["deny"]]'
+
+# shellcheck disable=SC2016  # the python expression is meant literal
+check "the comment says a Bash deny list is a speed bump, not a sandbox" \
+  '[] if "speed bump" in d["$comment"] and "bypassPermissions" in d["$comment"] else ["comment missing"]'
+
 printf '\n  %d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

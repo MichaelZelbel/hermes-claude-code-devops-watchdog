@@ -20,4 +20,16 @@ A pattern such as `**/.env` only matches below the current directory. Both templ
 
 A `Bash` rule without a trailing `*` matches one exact command only, so `Bash(hermes logs --since *)` allows any time value and `Bash(hermes logs --since)` allows nothing useful. `tests/test-permission-templates.sh` checks these points.
 
+## A deny list is a speed bump, not a sandbox
+
+The `Bash` deny rules (no `sudo`, `bash -c`, `crontab`, `cat` of a `.env`, and so on) stop the obvious mistakes. They cannot stop a determined shell command, because a shell has endless ways to read a file or start a program. So:
+
+- run the operator as an unprivileged user that cannot read the Hermes secrets at all,
+- never run it with `bypassPermissions`,
+- keep the `Bash` allow list to exact commands. The templates use no wildcard there, because a wildcard after a flag (`--since *`) lets anything be appended, and `head *` or `cat *` would read the files the `Read` rules deny.
+
+An `ask` rule beats an `allow` rule, so an `ask` pattern must never cover a command you allow. That is why the templates list the `hermes cron` write commands one by one instead of asking for `hermes cron*`, which would also prompt for `hermes cron list` and fail in an unattended run.
+
+The templates also deny `Edit` on the same secret paths and on `~/.claude`, so the operator cannot loosen its own permissions.
+
 The templates are examples. Claude Code's permission syntax may change; verify against current Claude Code docs before installing.
